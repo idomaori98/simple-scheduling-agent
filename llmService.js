@@ -1,8 +1,9 @@
 import { GoogleGenAI } from '@google/genai';
 import JSON5 from 'json5';
 import dotenv from 'dotenv';
+import chalk from 'chalk';
 
-dotenv.config();
+dotenv.config({ quiet: true });
 
 const gemini = new GoogleGenAI({});
 
@@ -18,6 +19,25 @@ const gemini = new GoogleGenAI({});
     console.log(`My name is ${llmResponse.name}`);
 */
 
+// Retry when the model is temporarily overloaded (503) or rate-limited (429), waiting longer each time.
+const MAX_RETRIES = 5;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const generateWithRetry = async (request) => {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await gemini.models.generateContent(request);
+        } catch (error) {
+            const isTemporary = error?.status === 503 || error?.status === 429;
+            if (!isTemporary || attempt > MAX_RETRIES) throw error;
+
+            const waitSeconds = 2 ** attempt; // 2, 4, 8, 16, 32
+            console.log(chalk.yellow(`  ⏳ Model busy, retrying in ${waitSeconds}s... (attempt ${attempt}/${MAX_RETRIES})`));
+            await sleep(waitSeconds * 1000);
+        }
+    }
+};
+
 export const askGeminiWithMessages = async (messages) => {
     // The existing agents store their system instruction as the first model turn.
     const hasSystemInstruction = messages[0]?.role === 'model';
@@ -27,8 +47,8 @@ export const askGeminiWithMessages = async (messages) => {
         : undefined;
 
     try {
-        const result = await gemini.models.generateContent({
-            model: 'gemini-3.5-flash-lite',
+        const result = await generateWithRetry({
+            model: 'gemma-4-31b-it',
             contents,
             config: {
                 systemInstruction,
@@ -41,7 +61,7 @@ export const askGeminiWithMessages = async (messages) => {
         const parsedResponse = parseJSONFromString(response, 'object');
         return parsedResponse
     } catch (error) {
-        console.error('Error generating content with LLM:', error);
+        console.error(chalk.red('Error generating content with LLM:'), error);
         throw error;
     }
 };
